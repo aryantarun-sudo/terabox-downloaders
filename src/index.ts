@@ -1,149 +1,139 @@
+
 import { tera } from "./lib/terabox";
-import { isValidShareUrl, extractSurl, formatBytes } from "./lib/utils";
+import {
+  isValidShareUrl,
+  extractSurl,
+  formatBytes
+} from "./lib/utils";
 
-const port = process.env.PORT || 5000;
-
-const cache = new Map<string, { data: any; expiry: number }>();
-const CACHE_DURATION = 2 * 60 * 60 * 1000;
+interface Env {
+  NDUS_COOKIE: string;
+}
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type"
 };
 
-Bun.serve({
-  port,
-  async fetch(req) {
-    const url = new URL(req.url);
-    const pathname = url.pathname;
+function json(data: any, status = 200) {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: {
+      ...corsHeaders,
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    }
+  });
+}
 
-    if (req.method === "OPTIONS") {
-      return new Response(null, { headers: corsHeaders });
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: corsHeaders
+      });
     }
 
-    if (pathname === "/") {
-      return Response.json(
-        {
-          name: "TeraBox API",
-          version: "3.0",
-          status: "operational",
-          endpoints: {
-            "/api": "Fetch files from Terabox link",
-          },
-          timestamp: new Date().toISOString(),
+    if (url.pathname === "/") {
+      return json({
+        name: "TeraBox API",
+        version: "3.0",
+        status: "operational",
+        endpoints: {
+          "/api?url=": "Fetch TeraBox download link"
         },
-        { headers: corsHeaders },
-      );
+        timestamp: new Date().toISOString()
+      });
     }
 
-    if (pathname === "/api") {
-      try {
-        const startTime = Date.now();
-        const targetUrlRaw = url.searchParams.get("url");
+    if (url.pathname !== "/api") {
+      return json({ error: "Not Found" }, 404);
+    }
 
-        if (!targetUrlRaw || !targetUrlRaw.trim()) {
-          return Response.json(
-            {
-              status: "error",
-              message: "Missing required parameter: url",
-              example: "/api?url=https://terabox.app/s/1HSEb8PZRUE7Z1Tvd3ZtT0g",
-            },
-            { status: 400, headers: corsHeaders },
-          );
-        }
+    if (request.method !== "GET") {
+      return json({ error: "Method Not Allowed" }, 405);
+    }
 
-        const targetUrl = targetUrlRaw.trim();
+    const started = Date.now();
+    const targetUrl = url.searchParams.get("url");
 
-        if (!targetUrl.startsWith("http") || !isValidShareUrl(targetUrl)) {
-          return Response.json(
-            {
-              status: "error",
-              url: targetUrl,
-              message: "Invalid TeraBox share URL",
-            },
-            { status: 400, headers: corsHeaders },
-          );
-        }
+    if (!targetUrl?.trim()) {
+      return json({
+        status: "error",
+        message: "Missing required parameter: url"
+      }, 400);
+    }
 
-        const surl = extractSurl(targetUrl);
-        if (!surl) {
-          return Response.json(
-            {
-              status: "error",
-              url: targetUrl,
-              message: "Could not extract surl from URL",
-            },
-            { status: 400, headers: corsHeaders },
-          );
-        }
+    if (!isValidShareUrl(targetUrl)) {
+      return json({
+        status: "error",
+        message: "Invalid TeraBox share URL"
+      }, 400);
+    }
 
-        let data;
-        const cached = cache.get(surl);
-        if (cached && Date.now() < cached.expiry) {
-          data = cached.data;
-        } else {
-          data = await tera(surl);
-          cache.set(surl, { data, expiry: Date.now() + CACHE_DURATION });
-        }
-        const responseTime = ((Date.now() - startTime) / 1000).toFixed(3) + "s";
+    const surl = extractSurl(targetUrl);
 
-        if (data && data.error) {
-          return Response.json(
-            {
-              status: "error",
-              url: targetUrl,
-              surl: surl,
-              error: data.error,
-              response_time: responseTime,
-              timestamp: new Date().toISOString(),
-            },
-            { status: 400, headers: corsHeaders },
-          );
-        }
+    if (!surl) {
+      return json({
+        status: "error",
+        message: "Could not extract share ID"
+      }, 400);
+    }
 
-        let filename;
-        let size;
-        let download;
-        let thumbs;
+    if (!env.NDUS_COOKIE) {
+      return json({
+        status: "error",
+        message: "NDUS_COOKIE is not configured"
+      }, 500);
+    }
 
-        if (data && data.list && data.list.length > 0) {
-          const firstItem = data.list[0];
-          filename = firstItem.server_filename;
-          size = formatBytes(firstItem.size);
-          download = firstItem.dlink;
-          thumbs = firstItem.thumbs;
-        }
+    try {
+      const data = await tera(surl, env.NDUS_COOKIE);
 
-        return Response.json(
-          {
-            status: "success",
-            response_time: responseTime,
-            url: targetUrl,
-            ...(filename && { filename }),
-            ...(size && { size }),
-            ...(download && { download }),
-            ...(thumbs && { thumbs }),
-          },
-          { headers: corsHeaders },
-        );
-      } catch (error: any) {
-        return Response.json(
-          {
-            status: "error",
-            message: String(error),
-            url: url.searchParams.get("url"),
-          },
-          { status: 500, headers: corsHeaders },
-        );
+      const responseTime =
+        ((Date.now() - started) / 1000).toFixed(3) + "s";
+
+      if (data?.error) {
+        return json({
+          status: "error",
+          error: data.error,
+          response_time: responseTime
+        }, 502);
       }
+
+      if (!data?.list?.length) {
+        return json({
+          status: "error",
+          message: "No files returned by TeraBox",
+          response_time: responseTime
+        }, 502);
+      }
+
+      const file = data.list[0];
+
+      return json({
+        status: file.dlink ? "success" : "partial",
+        response_time: responseTime,
+        filename: file.server_filename,
+        size: formatBytes(file.size),
+        download: file.dlink || null,
+        thumbs: file.thumbs || null,
+        message: file.dlink
+          ? "Download link generated"
+          : "TeraBox did not return a download link"
+      });
+
+    } catch (error) {
+      return json({
+        status: "error",
+        message: error instanceof Error
+          ? error.message
+          : String(error)
+      }, 500);
     }
-
-    return Response.json(
-      { error: "Not Found" },
-      { status: 404, headers: corsHeaders },
-    );
-  },
-});
-
-console.log(`Bun server running on port ${port}`);
+  }
+};
