@@ -1,8 +1,5 @@
-import fs from "fs";
-import path from "path";
-import { URL } from "url";
 
-export const ALLOWED_HOSTS = new Set([
+const ALLOWED_HOSTS = new Set([
   "terabox.app",
   "www.terabox.app",
   "teraboxshare.com",
@@ -13,96 +10,77 @@ export const ALLOWED_HOSTS = new Set([
   "www.1024terabox.com",
   "teraboxlink.com",
   "www.teraboxlink.com",
-  "dm.terabox.app",
+  "dm.terabox.app"
 ]);
 
-export function loadCookies(): Record<string, string> {
-  let data: Record<string, any> | null = null;
-  const cookieJson = process.env.COOKIE_JSON;
-  if (cookieJson) {
-    try {
-      data = JSON.parse(cookieJson);
-    } catch {
-      const trimmed = cookieJson.trim();
-      if (trimmed) {
-        data = { ndus: trimmed };
-      }
-    }
-  }
-
-  if (!data) {
-    const raw = process.env.TERABOX_COOKIES_JSON;
-    if (raw) {
-      try {
-        data = JSON.parse(raw);
-      } catch {}
-    }
-  }
-
-  if (!data) {
-    const filePath = process.env.TERABOX_COOKIES_FILE;
-    if (filePath) {
-      try {
-        if (fs.existsSync(path.resolve(filePath))) {
-          const fileContent = fs.readFileSync(path.resolve(filePath), "utf-8");
-          data = JSON.parse(fileContent);
-        }
-      } catch {}
-    }
-  }
-
-  if (data && typeof data === "object") {
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(data)) {
-      result[key] = String(value);
-    }
-    return result;
-  }
-
-  return {};
-}
-
-export function isValidShareUrl(u: string): boolean {
+export function isValidShareUrl(value: string): boolean {
   try {
-    const parsed = new URL(u);
+    const parsed = new URL(value);
+
     if (!["http:", "https:"].includes(parsed.protocol)) {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
-    if (!ALLOWED_HOSTS.has(host)) {
+
+    if (!ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) {
       return false;
     }
-    return parsed.pathname.includes("/s/") || parsed.searchParams.has("surl");
+
+    return (
+      parsed.pathname.includes("/s/") ||
+      parsed.searchParams.has("surl")
+    );
+
   } catch {
     return false;
   }
 }
 
-export function extractSurl(url: string): string | null {
+export function extractSurl(value: string): string | null {
   try {
-    const parsed = new URL(url);
-    if (parsed.searchParams.has("surl")) {
-      return parsed.searchParams.get("surl");
+    const parsed = new URL(value);
+
+    const querySurl = parsed.searchParams.get("surl");
+
+    if (querySurl) {
+      return querySurl;
     }
-    const match = parsed.pathname.match(/\/s\/([a-zA-Z0-9_-]+)/);
-    if (match && match[1]) {
-      return match[1];
-    }
-    return null;
+
+    const match = parsed.pathname.match(
+      /\/s\/([a-zA-Z0-9_-]+)/
+    );
+
+    return match?.[1] || null;
+
   } catch {
     return null;
   }
 }
 
-export function formatBytes(bytes: number | string, decimals = 2): string {
-  const b = typeof bytes === "string" ? parseInt(bytes, 10) : bytes;
-  if (!+b) return "0 Bytes";
+export function formatBytes(
+  bytes: number | string,
+  decimals = 2
+): string {
 
-  const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
-  const sizes = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
+  const value =
+    typeof bytes === "string"
+      ? parseInt(bytes, 10)
+      : bytes;
 
-  const i = Math.floor(Math.log(b) / Math.log(k));
+  if (!Number.isFinite(value) || value <= 0) {
+    return "0 Bytes";
+  }
 
-  return `${parseFloat((b / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
+  const units = [
+    "Bytes", "KB", "MB", "GB",
+    "TB", "PB", "EB", "ZB", "YB"
+  ];
+
+  const index = Math.min(
+    Math.floor(Math.log(value) / Math.log(1024)),
+    units.length - 1
+  );
+
+  return `${parseFloat(
+    (value / Math.pow(1024, index)).toFixed(decimals)
+  )} ${units[index]}`;
 }
